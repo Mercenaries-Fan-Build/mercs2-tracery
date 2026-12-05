@@ -11,6 +11,7 @@ pub mod shadow;
 pub mod cpu;
 pub mod family_drop;
 pub mod fpu;
+pub mod fx_step;
 pub mod frame_rate;
 pub mod jobs;
 pub mod live;
@@ -20,6 +21,8 @@ pub mod samples_stream;
 pub mod session;
 pub mod x87;
 
+#[cfg(all(windows, target_arch = "x86"))]
+mod fx;
 #[cfg(all(windows, target_arch = "x86"))]
 mod overlay;
 #[cfg(all(windows, target_arch = "x86"))]
