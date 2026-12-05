@@ -26,6 +26,13 @@ pub trait Ext: Copy + PartialOrd + Add<Output = Self> + Sub<Output = Self> + Mul
     fn to_f64(self) -> f64;
 }
 
+/// Take one of a path's checks: `Some(n)` for its `n`th (from 0) while fewer than `quota` were taken, then
+/// `None` for good.
+pub fn take_check(counter: &core::sync::atomic::AtomicU16, quota: u16) -> Option<u16> {
+    use core::sync::atomic::Ordering::Relaxed;
+    counter.fetch_update(Relaxed, Relaxed, |n| (n < quota).then_some(n + 1)).ok()
+}
+
 /// Which port a thread's modes allow: `Some(false)` the `f64` port (x87 53-bit), `Some(true)` the `f32` port
 /// (x87 24-bit); both need the x87 and MXCSR rounding to nearest and MXCSR's DAZ and FTZ clear. `None` runs
 /// the game's step.
@@ -642,6 +649,19 @@ mod tests {
         put_u(&mut w.particle, p::VEL + 4, 0x7f80_0001);
         w.run::<f64>(0.0).unwrap();
         assert_eq!(get_f(&w.particle, p::VEL + 4).to_bits() & 0x7fc0_0000, 0x7fc0_0000, "quieted");
+    }
+
+    #[test]
+    fn a_path_is_checked_quota_times_and_never_again() {
+        let c = core::sync::atomic::AtomicU16::new(0);
+        assert_eq!(take_check(&c, 64), Some(0));
+        for n in 1..64 {
+            assert_eq!(take_check(&c, 64), Some(n));
+        }
+        // Well past a u16's range of calls.
+        for _ in 0..70_000 {
+            assert_eq!(take_check(&c, 64), None);
+        }
     }
 
     #[test]
