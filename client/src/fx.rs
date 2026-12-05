@@ -256,8 +256,7 @@ unsafe extern "C" fn entry(words: *const u32, scratch: usize) -> u32 {
     if single {
         signature |= sig::SINGLE;
     }
-    let n = CHECKS[signature as usize & (sig::COUNT - 1)].fetch_add(1, Ordering::Relaxed);
-    if n < QUOTA {
+    if let Some(n) = fx_step::take_check(&CHECKS[signature as usize & (sig::COUNT - 1)], QUOTA) {
         if n == 0 {
             NEW_PATHS.lock().unwrap_or_else(|p| p.into_inner()).push(signature);
         }
