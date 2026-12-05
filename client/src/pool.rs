@@ -90,6 +90,7 @@ fn router(slot: usize, handler: usize, arg: usize) -> bool {
 
 /// The detour of the game's job wait (`void __cdecl (int fence[2])`).
 pub unsafe extern "C" fn job_wait(fence: *const i32) {
+    crate::fpu::note("JobWait");
     if WORKER_CPU.get() == 0 {
         let orig: unsafe extern "C" fn(*const i32) = unsafe { core::mem::transmute(WAIT_ORIGINAL.load(Ordering::Acquire)) };
         return unsafe { orig(fence) };
