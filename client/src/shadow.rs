@@ -61,7 +61,7 @@ pub fn arm_game_copy(exe_sha256: &[u8; 32]) -> String {
 /// `FUN_00735840` sends a NaN down its "outside"/"no band" branch, so a stack left non-empty by
 /// earlier code on this thread makes the handler see every point as far away.
 #[cfg(all(target_arch = "x86", target_os = "windows"))]
-fn x87_words() -> (u16, u16) {
+pub(crate) fn x87_words() -> (u16, u16) {
     let status: u16;
     let mut control: u16 = 0;
     unsafe { core::arch::asm!("fnstsw ax", "fnstcw word ptr [{c}]", out("ax") status, c = in(reg) &mut control, options(nostack)) };
@@ -69,7 +69,7 @@ fn x87_words() -> (u16, u16) {
 }
 
 #[cfg(not(all(target_arch = "x86", target_os = "windows")))]
-fn x87_words() -> (u16, u16) {
+pub(crate) fn x87_words() -> (u16, u16) {
     (0, 0)
 }
 
