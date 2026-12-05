@@ -136,6 +136,10 @@ static PRESENT_CLOCK: Mutex<PresentClock> = Mutex::new(PresentClock::new());
 /// finished frame dropped.
 static DROP_FILTER: Mutex<Option<Filter>> = Mutex::new(None);
 static LAST_DROPPED: AtomicU32 = AtomicU32::new(0);
+/// [`crate::x87::SQRT_GAME_CALLS`] as the last RunFrame read it.
+static SQRT_GAME_SEEN: AtomicU32 = AtomicU32::new(0);
+/// The thread and modes of the last call handed to the game's `fsqrt` that RunFrame logged.
+static SQRT_GAME_LOGGED: Mutex<(u32, u32, u32)> = Mutex::new((0, 0, 0));
 
 fn module() -> HMODULE {
     MODULE.load(Ordering::Acquire) as HMODULE
@@ -210,6 +214,10 @@ fn tracy() -> &'static tracy_client::Client {
 /// RunFrame (`void __cdecl (void)`): the frame inside a `RunFrame` zone, then the frame mark.
 unsafe extern "C" fn run_frame() {
     let orig: unsafe extern "C" fn() = unsafe { core::mem::transmute(RUN_FRAME.load(Ordering::Acquire)) };
+    crate::fpu::note("RunFrame");
+    for line in crate::fpu::take() {
+        log(&line);
+    }
     if MAIN_THREAD.get().is_none() {
         let id = unsafe { GetCurrentThreadId() };
         match Target::open(id) {
@@ -230,6 +238,11 @@ unsafe extern "C" fn run_frame() {
     if let Some(counter) = jobs::read_cells_counter() {
         tracy_client::plot!("cells counter", f64::from(counter));
     }
+    let to_game = crate::x87::SQRT_GAME_CALLS.load(Ordering::Relaxed);
+    if let Some(l) = crate::x87::game_call_line(&mut SQRT_GAME_LOGGED.lock().unwrap_or_else(|p| p.into_inner())) {
+        log(&l);
+    }
+    tracy_client::plot!("SqrtF32 calls to the game's fsqrt", f64::from(to_game.wrapping_sub(SQRT_GAME_SEEN.swap(to_game, Ordering::Relaxed))));
 
     let ms = began.elapsed().as_secs_f32() * 1000.0;
     let frames = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
@@ -237,6 +250,7 @@ unsafe extern "C" fn run_frame() {
         for l in stores::lines() {
             log(&format!("[*] mercs2_profiler: frame {frames}: {l}"));
         }
+        log(&format!("[*] mercs2_profiler: frame {frames}: SqrtF32 calls to the game's fsqrt since start: {to_game}"));
     }
     // Every 1000 frames, log current shadow stats so they survive a crash before F5-STOP.
     if frames % 1000 == 0 && crate::shadow::ENABLED.load(Ordering::Relaxed) {
@@ -818,6 +832,14 @@ fn start() -> Result<(), String> {
     if unsafe { ffi::m2_hook_init() } != 1 {
         return Err("m2_hook_init failed; m2-sdk.log has the reason".into());
     }
+    // Before any other detour, so RunFrame never counts the self-test's calls to the game's fsqrt.
+    let (sqrt, copy) = (sites.va(Site::SqrtF32) as usize, sites.va(Site::CopyVec3) as usize);
+    log(&format!("[*] mercs2_profiler: {}", unsafe { crate::x87::self_test(sqrt, copy) }?));
+    unsafe {
+        rt::hook_attach(sqrt as *mut c_void, crate::x87::sqrt_f32 as *mut c_void, Some(&crate::x87::SQRT_ORIGINAL), "SqrtF32")?;
+        rt::hook_attach(copy as *mut c_void, crate::x87::copy_vec3 as *mut c_void, None, "CopyVec3")?;
+    }
+    log("[*] mercs2_profiler: x87 helpers detoured: SqrtF32 by sqrtss or sqrtsd by the calling thread's precision, CopyVec3 by integer moves");
     let workers = config().job_workers;
     if workers > 0 {
         for l in pool::start(workers, fatal)? {
