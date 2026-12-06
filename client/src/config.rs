@@ -24,7 +24,8 @@ sample_rate_hz = 250
 ; Extra job worker threads (0 to 8), Pimp CPU indices 2 and up, which run the routed jobtypes.
 job_workers = 1
 ; The jobtypes the extra workers run instead of the thread that dequeues them: jobtype hashes
-; (0x...), comma-separated; empty routes none. Only jobtypes checked for routing are accepted.
+; (0x...), comma-separated; empty routes none. Only jobtypes checked for routing are accepted
+; (docs/job_routing.md): 0x156BBFA2 (pose jobs) and 0xBD1301EC (ray jobs).
 route_jobtypes =
 ; Shadow mode (on/off). off: the Rust port of jobtype 0xECAED415 is that jobtype's handler. on: the game's
 ; handler runs and the port runs beside it on the same inputs, compared on every invocation: a diagnostic
