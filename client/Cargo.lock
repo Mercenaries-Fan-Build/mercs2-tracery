@@ -411,9 +411,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "mercs2_formats"
-version = "7.2.2"
+version = "7.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d43145f911ef6684bb8e5dc5bb7a238e70b7ae549afa3e4e003780650c6fdaba"
+checksum = "cf75ffee46379bae2638fcfdb5110f6c62e9f3280b5d633a2c2da899d57b4fef"
 dependencies = [
  "aes",
  "cmac",
