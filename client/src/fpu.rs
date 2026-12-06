@@ -64,6 +64,24 @@ pub(crate) fn mxcsr() -> u32 {
     v
 }
 
+/// This thread's x87 control word and MXCSR without [`MXCSR_FLAGS`].
+#[cfg(all(target_arch = "x86", target_os = "windows"))]
+pub(crate) fn modes() -> (u16, u32) {
+    let mut cw: u16 = 0;
+    unsafe { core::arch::asm!("fnstcw word ptr [{p}]", p = in(reg) &mut cw, options(nostack)) };
+    (cw, mxcsr() & !MXCSR_FLAGS)
+}
+
+/// Set this thread's x87 control word and MXCSR's mode bits; MXCSR's [`MXCSR_FLAGS`] stay as they are.
+#[cfg(all(target_arch = "x86", target_os = "windows"))]
+pub(crate) fn set_modes((cw, m): (u16, u32)) {
+    let v = (m & !MXCSR_FLAGS) | (mxcsr() & MXCSR_FLAGS);
+    unsafe {
+        core::arch::asm!("fldcw word ptr [{p}]", p = in(reg) &cw, options(nostack));
+        core::arch::asm!("ldmxcsr dword ptr [{p}]", p = in(reg) &v, options(nostack));
+    }
+}
+
 #[cfg(all(target_arch = "x86", target_os = "windows"))]
 fn thread_id() -> u32 {
     unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }

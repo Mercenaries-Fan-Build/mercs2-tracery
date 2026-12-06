@@ -30,6 +30,11 @@ static ORIGINAL: [[AtomicUsize; SLOTS]; CPUS] = [const { [const { AtomicUsize::n
 static TEXT: [OnceLock<String>; SLOTS] = [const { OnceLock::new() }; SLOTS];
 /// Whether each slot's jobtype is routed.
 static ROUTED: [AtomicBool; SLOTS] = [const { AtomicBool::new(false) }; SLOTS];
+/// Each wrapped slot's jobtype hash.
+static HASH: [AtomicU32; SLOTS] = [const { AtomicU32::new(0) }; SLOTS];
+/// The slot the ray jobs ([`crate::route::RAY_JOBTYPE`]) registered at (`u32::MAX` until seen). Their
+/// trampoline notes each one's fence, which names the frame's ray count.
+static RAY_SLOT: AtomicU32 = AtomicU32::new(u32::MAX);
 /// The router, `fn(slot, handler, arg) -> bool` (`true`: the job was taken), or 0 before one is set.
 static ROUTER: AtomicUsize = AtomicUsize::new(0);
 /// How many slots are wrapped (the same in both tables).
@@ -127,10 +132,19 @@ pub fn original(slot: usize) -> usize {
     ORIGINAL[0][slot].load(Ordering::Acquire)
 }
 
+/// The jobtype hash of `slot`, once it is wrapped.
+pub fn hash(slot: usize) -> u32 {
+    HASH[slot].load(Ordering::Acquire)
+}
+
 /// Run slot `slot` of CPU `cpu`'s table: route it, or run it inside its zone.
 #[inline(always)]
 unsafe fn run(cpu: usize, slot: usize, arg: usize) {
     let f = ORIGINAL[cpu][slot].load(Ordering::Acquire);
+    if slot as u32 == RAY_SLOT.load(Ordering::Relaxed) {
+        #[cfg(all(windows, target_arch = "x86"))]
+        crate::pool::note_ray_job();
+    }
     if ROUTED[slot].load(Ordering::Relaxed) {
         let r = ROUTER.load(Ordering::Acquire);
         // SAFETY: only `set_router` stores a non-zero value, a `Router`.
@@ -250,8 +264,12 @@ unsafe fn track_at(count: *const u32, tables: [*mut usize; CPUS], routed: &[u32]
         let route = routed.contains(&hash0);
         let _ = TEXT[slot].set(format!("jobtype {hash0:#010x} handler {h0:#x}"));
         ROUTED[slot].store(route, Ordering::Relaxed);
+        HASH[slot].store(hash0, Ordering::Release);
         if hash0 == CELLS_JOBTYPE {
             CELLS_SLOT.store(slot as u32, Ordering::Release);
+        }
+        if hash0 == crate::route::RAY_JOBTYPE {
+            RAY_SLOT.store(slot as u32, Ordering::Release);
         }
         for cpu in 0..CPUS {
             ORIGINAL[cpu][slot].store(h0, Ordering::Release);

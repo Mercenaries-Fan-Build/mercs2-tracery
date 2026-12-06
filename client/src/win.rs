@@ -245,6 +245,9 @@ unsafe extern "C" fn run_frame() {
     if let Some(counter) = jobs::read_cells_counter() {
         tracy_client::plot!("cells counter", f64::from(counter));
     }
+    if let Some(rays) = pool::ray_count() {
+        tracy_client::plot!("rays", f64::from(rays));
+    }
     let to_game = crate::x87::SQRT_GAME_CALLS.load(Ordering::Relaxed);
     if let Some(l) = crate::x87::game_call_line(&mut SQRT_GAME_LOGGED.lock().unwrap_or_else(|p| p.into_inner())) {
         log(&l);
@@ -820,8 +823,7 @@ fn start() -> Result<(), String> {
         "[*] mercs2_profiler: exe sha256 {sha_hex}; image base {:#x}; code {}",
         img.sections.first().map_or(0, |s| s.va - s.header.virtual_address),
         code.iter().map(|(s, e)| format!("{s:#x}..{e:#x}")).collect::<Vec<_>>().join(" ")
-    ));
-    let mut freq = 0i64;
+    ));    let mut freq = 0i64;
     if unsafe { QueryPerformanceFrequency(&mut freq) } == 0 || freq <= 0 {
         return Err(format!("QueryPerformanceFrequency failed: {}", std::io::Error::last_os_error()));
     }
@@ -876,7 +878,13 @@ fn start() -> Result<(), String> {
     ));
     let workers = config().job_workers;
     if workers > 0 {
-        for l in pool::start(workers, fatal)? {
+        let (memory, ray, pose) = (sites.thread_memory(), sites.ray_jobs(), sites.pose_job());
+        log(&format!(
+            "[*] mercs2_profiler: workers attach Havok thread memory with {:#x} (memory manager {:#x}, TLS index globals {:#x} arena, {:#x} monitor); \
+             ray jobs: counter +{:#x}, hit table +{:#x}..+{:#x}; pose jobs: objects {:#x}",
+            memory.attach, memory.memory_manager, memory.arena_index, memory.monitor_index, ray.counter, ray.table, ray.table_end, pose.objects
+        ));
+        for l in pool::start(workers, fatal, pool::Sites { memory, ray, pose })? {
             log(&format!("[*] mercs2_profiler: {l}"));
         }
         unsafe {
