@@ -140,6 +140,13 @@ static LAST_DROPPED: AtomicU32 = AtomicU32::new(0);
 static SQRT_GAME_SEEN: AtomicU32 = AtomicU32::new(0);
 /// The thread and modes of the last call handed to the game's `fsqrt` that RunFrame logged.
 static SQRT_GAME_LOGGED: Mutex<(u32, u32, u32)> = Mutex::new((0, 0, 0));
+/// The FX manager's live-particle count (`i32`), from `profiler_sites`; 0 until resolved.
+static FX_LIVE_COUNT: AtomicUsize = AtomicUsize::new(0);
+/// [`crate::fx::PORT_CALLS`] and [`crate::fx::GAME_CALLS`] as the last RunFrame read them, and the thread
+/// and modes of the last call handed to the game's step that RunFrame logged.
+static FX_PORT_SEEN: AtomicU32 = AtomicU32::new(0);
+static FX_GAME_SEEN: AtomicU32 = AtomicU32::new(0);
+static FX_GAME_LOGGED: Mutex<(u32, u32, u32)> = Mutex::new((0, 0, 0));
 
 fn module() -> HMODULE {
     MODULE.load(Ordering::Acquire) as HMODULE
@@ -243,6 +250,18 @@ unsafe extern "C" fn run_frame() {
         log(&l);
     }
     tracy_client::plot!("SqrtF32 calls to the game's fsqrt", f64::from(to_game.wrapping_sub(SQRT_GAME_SEEN.swap(to_game, Ordering::Relaxed))));
+    let live = FX_LIVE_COUNT.load(Ordering::Relaxed);
+    let particles = if live == 0 { 0 } else { unsafe { (live as *const i32).read_volatile() } };
+    tracy_client::plot!("FX live particles", f64::from(particles));
+    let (fx_port, fx_game) = (crate::fx::PORT_CALLS.load(Ordering::Relaxed), crate::fx::GAME_CALLS.load(Ordering::Relaxed));
+    tracy_client::plot!("FX step: port", f64::from(fx_port.wrapping_sub(FX_PORT_SEEN.swap(fx_port, Ordering::Relaxed))));
+    tracy_client::plot!("FX step: game's step", f64::from(fx_game.wrapping_sub(FX_GAME_SEEN.swap(fx_game, Ordering::Relaxed))));
+    if let Some(l) = crate::fx::game_call_line(&mut FX_GAME_LOGGED.lock().unwrap_or_else(|p| p.into_inner())) {
+        log(&l);
+    }
+    for s in crate::fx::take_new_paths() {
+        log(&format!("[*] mercs2_profiler: FX step path {s:#05x} first seen; its first {} calls are checked against the game's step", crate::fx::QUOTA));
+    }
 
     let ms = began.elapsed().as_secs_f32() * 1000.0;
     let frames = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
@@ -251,6 +270,11 @@ unsafe extern "C" fn run_frame() {
             log(&format!("[*] mercs2_profiler: frame {frames}: {l}"));
         }
         log(&format!("[*] mercs2_profiler: frame {frames}: SqrtF32 calls to the game's fsqrt since start: {to_game}"));
+        log(&format!(
+            "[*] mercs2_profiler: frame {frames}: FX step since start: {fx_port} by the port, {fx_game} by the game's step, {} checked, {} checks whose two game runs disagreed; {particles} live particles",
+            crate::fx::CHECKED.load(Ordering::Relaxed),
+            crate::fx::SAMPLER_NOISE.load(Ordering::Relaxed)
+        ));
     }
     // Every 1000 frames, log current shadow stats so they survive a crash before F5-STOP.
     if frames % 1000 == 0 && crate::shadow::ENABLED.load(Ordering::Relaxed) {
@@ -840,6 +864,16 @@ fn start() -> Result<(), String> {
         rt::hook_attach(copy as *mut c_void, crate::x87::copy_vec3 as *mut c_void, None, "CopyVec3")?;
     }
     log("[*] mercs2_profiler: x87 helpers detoured: SqrtF32 by sqrtss or sqrtsd by the calling thread's precision, CopyVec3 by integer moves");
+    crate::fx::init(fatal)?;
+    FX_LIVE_COUNT.store(sites.fx_live_count() as usize, Ordering::Release);
+    unsafe {
+        rt::hook_attach(sites.va(Site::FxStep) as *mut c_void, crate::fx::detour as *mut c_void, Some(&crate::fx::ORIGINAL), "FxStep")?;
+    }
+    log(&format!(
+        "[*] mercs2_profiler: FX step detoured: the port runs at x87 53- and 24-bit precision; each path's first {} calls are checked against the game's step; live count at {:#x}",
+        crate::fx::QUOTA,
+        sites.fx_live_count()
+    ));
     let workers = config().job_workers;
     if workers > 0 {
         for l in pool::start(workers, fatal)? {
