@@ -13,6 +13,7 @@ pub mod family_drop;
 pub mod fpu;
 pub mod fx_step;
 pub mod frame_rate;
+pub mod hits;
 pub mod jobs;
 pub mod live;
 pub mod route;
