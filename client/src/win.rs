@@ -15,6 +15,9 @@
 //!    in that device's vtable, which draws the overlay. Every frame it also wraps the Pimp jobtypes
 //!    registered since the last frame in Tracy zones ([`crate::jobs`]), marking the routed ones.
 //!
+//! With `mercs2_hits.txt` beside the ASI, start-up after step 1 runs the hit capture ([`crate::hits`])
+//! instead, and nothing else: no ini, no Tracy, no detours but the listed functions'.
+//!
 //! Start-up then detours the begin-frame (the render stores' fill and the F6 frame capture) and the packet
 //! producer, which drops the draw family [`crate::family_drop`]'s control file names (none while it is missing).
 //!
@@ -737,6 +740,10 @@ fn start() -> Result<(), String> {
     EPOCH.get_or_init(Instant::now);
 
     let dir = module_dir()?;
+    let hits_list = dir.join(crate::hits::LIST);
+    if hits_list.exists() {
+        return start_hits(&dir, &hits_list);
+    }
     let ini = dir.join("mercs2_profiler.ini");
     if config::ensure_default(&ini)? {
         log(&format!("[*] mercs2_profiler: wrote the default {}", ini.display()));
@@ -904,6 +911,28 @@ fn start() -> Result<(), String> {
         fs.draw_class
     ));
     log("[*] mercs2_profiler: ready");
+    Ok(())
+}
+
+/// The hit capture ([`crate::hits`]) in place of the profiler: the list, the v1.0 check, the hooks.
+fn start_hits(dir: &std::path::Path, list: &std::path::Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(list).map_err(|e| format!("reading {}: {e}", list.display()))?;
+    let fns = crate::hits::parse_list(&text)?;
+    log(&format!("[*] mercs2_profiler: hits mode: {} functions from {}; the profiler does not start", fns.len(), list.display()));
+    let sites = resolve_sites()?;
+    let run_frame = sites.va(Site::RunFrame);
+    if run_frame != crate::hits::RUN_FRAME_V10 {
+        return Err(format!(
+            "hits: this exe's RunFrame is at 0x{run_frame:08X}, not v1.0's 0x{:08X}: the list's addresses and the frame counter 0x{:08X} are v1.0's",
+            crate::hits::RUN_FRAME_V10,
+            crate::hits::FRAME_COUNTER
+        ));
+    }
+    if unsafe { ffi::m2_hook_init() } != 1 {
+        return Err("m2_hook_init failed; m2-sdk.log has the reason".into());
+    }
+    crate::hits::os::start(dir, fns, log, fatal)?;
+    log("[*] mercs2_profiler: hits: ready");
     Ok(())
 }
 
