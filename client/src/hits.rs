@@ -7,7 +7,7 @@
 //! function per line, `0x<va> [name]`; `#` starts a comment; at most [`MAX`] functions, no address twice.
 //! The addresses are v1.0's (the decomp's): start-up refuses an exe whose RunFrame is not at `0x00630EF0`.
 //!
-//! Each detour is a 24-byte thunk ([`thunk`]) that saves every register and the flags, calls
+//! Each detour is a thunk ([`thunk`]) that saves every register, the flags and the x87/SSE state, calls
 //! [`record`] with the function's index and the saved registers, restores them and jumps to MinHook's
 //! trampoline: the function runs with exactly the registers and stack it was called with (the agent the
 //! AI's actions get in EAX included).
@@ -35,7 +35,7 @@ pub const FRAME_COUNTER: u32 = 0x0117_65BC;
 /// v1.0's RunFrame: the build check.
 pub const RUN_FRAME_V10: u32 = 0x0063_0EF0;
 /// The thunk's size in bytes.
-pub const THUNK_LEN: usize = 24;
+pub const THUNK_LEN: usize = 48;
 
 /// The functions of a list file, in order: (va, name).
 pub fn parse_list(text: &str) -> Result<Vec<(u32, String)>, String> {
@@ -62,22 +62,30 @@ pub fn parse_list(text: &str) -> Result<Vec<(u32, String)>, String> {
     Ok(out)
 }
 
-/// The thunk at `at` for function `index`: `pushad; pushfd; push esp; push index; call record; add esp, 8;
-/// popfd; popad; jmp [orig]`, where `orig` holds MinHook's trampoline.
+/// The thunk at `at` for function `index`: `pushad; pushfd; mov ebx, esp; sub esp, 0x200; and esp, -16;
+/// fxsave [esp]; push ebx; push index; call record; add esp, 8; fxrstor [esp]; mov esp, ebx; popfd; popad;
+/// jmp [orig]`, where `orig` holds MinHook's trampoline. `record` keeps EBX (cdecl), so EBX carries the saved
+/// registers' address across the call.
 pub fn thunk(at: u32, index: u32, record: u32, orig: u32) -> [u8; THUNK_LEN] {
-    let mut t = [0u8; THUNK_LEN];
+    let mut t = [0xCCu8; THUNK_LEN];
     t[0] = 0x60; // pushad
     t[1] = 0x9C; // pushfd
-    t[2] = 0x54; // push esp
-    t[3] = 0x68; // push imm32
-    t[4..8].copy_from_slice(&index.to_le_bytes());
-    t[8] = 0xE8; // call rel32
-    t[9..13].copy_from_slice(&record.wrapping_sub(at + 13).to_le_bytes());
-    t[13..16].copy_from_slice(&[0x83, 0xC4, 0x08]); // add esp, 8
-    t[16] = 0x9D; // popfd
-    t[17] = 0x61; // popad
-    t[18..20].copy_from_slice(&[0xFF, 0x25]); // jmp dword ptr [orig]
-    t[20..24].copy_from_slice(&orig.to_le_bytes());
+    t[2..4].copy_from_slice(&[0x89, 0xE3]); // mov ebx, esp
+    t[4..10].copy_from_slice(&[0x81, 0xEC, 0x00, 0x02, 0x00, 0x00]); // sub esp, 0x200
+    t[10..13].copy_from_slice(&[0x83, 0xE4, 0xF0]); // and esp, -16
+    t[13..17].copy_from_slice(&[0x0F, 0xAE, 0x04, 0x24]); // fxsave [esp]
+    t[17] = 0x53; // push ebx
+    t[18] = 0x68; // push imm32
+    t[19..23].copy_from_slice(&index.to_le_bytes());
+    t[23] = 0xE8; // call rel32
+    t[24..28].copy_from_slice(&record.wrapping_sub(at + 28).to_le_bytes());
+    t[28..31].copy_from_slice(&[0x83, 0xC4, 0x08]); // add esp, 8
+    t[31..35].copy_from_slice(&[0x0F, 0xAE, 0x0C, 0x24]); // fxrstor [esp]
+    t[35..37].copy_from_slice(&[0x89, 0xDC]); // mov esp, ebx
+    t[37] = 0x9D; // popfd
+    t[38] = 0x61; // popad
+    t[39..41].copy_from_slice(&[0xFF, 0x25]); // jmp dword ptr [orig]
+    t[41..45].copy_from_slice(&orig.to_le_bytes());
     t
 }
 
@@ -236,9 +244,17 @@ mod tests {
     #[test]
     fn thunk_bytes() {
         let t = thunk(0x1000, 7, 0x2000, 0x3000);
-        assert_eq!(t, [0x60, 0x9C, 0x54, 0x68, 7, 0, 0, 0, 0xE8, 0xF3, 0x0F, 0, 0, 0x83, 0xC4, 0x08, 0x9D, 0x61, 0xFF, 0x25, 0, 0x30, 0, 0]);
-        // call rel32 lands on record: 0x1000 + 13 + 0xFF3 = 0x2000.
-        assert_eq!(0x1000u32 + 13 + u32::from_le_bytes([0xF3, 0x0F, 0, 0]), 0x2000);
+        assert_eq!(
+            t[..45],
+            [
+                0x60, 0x9C, 0x89, 0xE3, 0x81, 0xEC, 0x00, 0x02, 0x00, 0x00, 0x83, 0xE4, 0xF0, 0x0F, 0xAE, 0x04, 0x24, 0x53,
+                0x68, 7, 0, 0, 0, 0xE8, 0xE4, 0x0F, 0, 0, 0x83, 0xC4, 0x08, 0x0F, 0xAE, 0x0C, 0x24, 0x89, 0xDC, 0x9D, 0x61,
+                0xFF, 0x25, 0, 0x30, 0, 0,
+            ]
+        );
+        assert!(t[45..].iter().all(|&b| b == 0xCC));
+        // call rel32 lands on record: 0x1000 + 28 + 0xFE4 = 0x2000.
+        assert_eq!(0x1000u32 + 28 + u32::from_le_bytes([0xE4, 0x0F, 0, 0]), 0x2000);
     }
 
     #[test]
